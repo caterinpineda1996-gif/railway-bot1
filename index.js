@@ -4,12 +4,12 @@ const app = express();
 app.use(express.json());
 
 // ── Credenciales ──────────────────────────────────────────────
-const VERIFY_TOKEN       = process.env.VERIFY_TOKEN       || "Mathias1005";
-const WHATSAPP_TOKEN     = process.env.WHATSAPP_TOKEN     || "EAAMC8KZBbMBwBRj0Yxbm69c0K9zSuZAyhMNXVd";
-const PHONE_NUMBER_ID    = process.env.PHONE_NUMBER_ID    || "1120632307797872";
-const ANTHROPIC_API_KEY  = process.env.ANTHROPIC_API_KEY  || "";   // <-- pega tu clave de Claude aquí o en Railway
+const VERIFY_TOKEN      = process.env.VERIFY_TOKEN      || "Mathias1005";
+const WHATSAPP_TOKEN    = process.env.WHATSAPP_TOKEN    || "EAAMC8KZBbMBwBRj0Yxbm69c0K9zSuZAyhMNXVd";
+const PHONE_NUMBER_ID   = process.env.PHONE_NUMBER_ID   || "1120632307797872";
+const GEMINI_API_KEY    = process.env.GEMINI_API_KEY    || "";
 
-// ── Historial de conversación por usuario ─────────────────────
+// ── Historial por usuario ─────────────────────────────────────
 const conversations = {};
 
 // ── Prompt del asistente RF ───────────────────────────────────
@@ -67,7 +67,6 @@ app.get("/webhook", (req, res) => {
   const mode      = req.query["hub.mode"];
   const token     = req.query["hub.verify_token"];
   const challenge = req.query["hub.challenge"];
-
   if (mode === "subscribe" && token === VERIFY_TOKEN) {
     console.log("✅ Webhook verificado");
     res.status(200).send(challenge);
@@ -78,45 +77,36 @@ app.get("/webhook", (req, res) => {
 
 // ── Webhook: mensajes entrantes ───────────────────────────────
 app.post("/webhook", async (req, res) => {
-  res.sendStatus(200); // responder rápido a Meta
-
+  res.sendStatus(200);
   try {
     const entry   = req.body?.entry?.[0];
     const changes = entry?.changes?.[0]?.value;
     const message = changes?.messages?.[0];
-
     if (!message || message.type !== "text") return;
 
-    const from = message.from;           // número del usuario
+    const from = message.from;
     const text = message.text.body.trim();
-
     console.log(`📩 Mensaje de ${from}: ${text}`);
 
-    // Historial por usuario (máx 20 turnos)
+    // Historial por usuario
     if (!conversations[from]) conversations[from] = [];
-    conversations[from].push({ role: "user", content: text });
+    conversations[from].push({ role: "user", parts: [{ text }] });
     if (conversations[from].length > 20) conversations[from] = conversations[from].slice(-16);
 
-    // Llamada a Claude
-    const claudeRes = await axios.post(
-      "https://api.anthropic.com/v1/messages",
+    // Llamada a Gemini
+    const geminiRes = await axios.post(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_API_KEY}`,
       {
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 1000,
-        system: SYSTEM_PROMPT,
-        messages: conversations[from],
+        system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: conversations[from],
       },
-      {
-        headers: {
-          "x-api-key": ANTHROPIC_API_KEY,
-          "anthropic-version": "2023-06-01",
-          "Content-Type": "application/json",
-        },
-      }
+      { headers: { "Content-Type": "application/json" } }
     );
 
-    const reply = claudeRes.data.content?.[0]?.text || "Lo siento, hubo un error. Intenta de nuevo.";
-    conversations[from].push({ role: "assistant", content: reply });
+    const reply = geminiRes.data.candidates?.[0]?.content?.parts?.[0]?.text
+      || "Lo siento, hubo un error. Intenta de nuevo.";
+
+    conversations[from].push({ role: "model", parts: [{ text: reply }] });
 
     // Enviar respuesta por WhatsApp
     await axios.post(
